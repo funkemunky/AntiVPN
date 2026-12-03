@@ -22,8 +22,11 @@ import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOptions;
 import dev.brighten.antivpn.AntiVPN;
+import dev.brighten.antivpn.api.Detection;
+import dev.brighten.antivpn.api.DetectionType;
 import dev.brighten.antivpn.database.VPNDatabase;
 import dev.brighten.antivpn.database.version.Version;
 import dev.brighten.antivpn.utils.CIDRUtils;
@@ -41,6 +44,7 @@ public class MongoVPN implements VPNDatabase {
 
   public MongoCollection<Document> settingsDocument;
   MongoCollection<Document> cacheDocument;
+  public MongoCollection<Document> detectionsCollection;
   private MongoClient client;
   public MongoDatabase antivpnDatabase;
 
@@ -80,7 +84,7 @@ public class MongoVPN implements VPNDatabase {
 
       if (System.currentTimeMillis() - lastUpdate > TimeUnit.HOURS.toMillis(1)) {
         AntiVPN.getInstance().getExecutor().getThreadExecutor().execute(() -> deleteResponse(ip));
-        return null;
+        return Optional.empty();
       }
 
       return Optional.of(
@@ -277,6 +281,132 @@ public class MongoVPN implements VPNDatabase {
   }
 
   @Override
+  public void saveDetection(Detection detection) {
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || detectionsCollection == null
+        || detection == null
+        || detection.type() == null) {
+      return;
+    }
+
+    String username =
+        (detection.username() != null && !detection.username().isBlank())
+            ? detection.username()
+            : "Unknown";
+
+    Document doc = new Document();
+    doc.put("timestamp", detection.timestamp());
+    doc.put("uuid", detection.uuid() != null ? detection.uuid().toString() : null);
+    doc.put("username", username);
+    doc.put("reason", detection.reason());
+    doc.put("type", detection.type().name());
+
+    detectionsCollection.insertOne(doc);
+  }
+
+  @Override
+  public List<Detection> getDetections(UUID uuid) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || detectionsCollection == null
+        || uuid == null) {
+      return detections;
+    }
+
+    for (Document doc :
+        detectionsCollection
+            .find(Filters.eq("uuid", uuid.toString()))
+            .sort(Sorts.descending("timestamp", "_id"))) {
+      readDetection(doc).ifPresent(detections::add);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getDetections(String username) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || detectionsCollection == null
+        || username == null
+        || username.isBlank()) {
+      return detections;
+    }
+
+    String escapedUsername = username.replaceAll("([\\\\.^$|?*+()\\[\\]{}])", "\\\\$1");
+    for (Document doc :
+        detectionsCollection
+            .find(Filters.regex("username", "^" + escapedUsername + "$", "i"))
+            .sort(Sorts.descending("timestamp", "_id"))) {
+      readDetection(doc).ifPresent(detections::add);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getDetections(DetectionType type) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || detectionsCollection == null
+        || type == null) {
+      return detections;
+    }
+
+    for (Document doc :
+        detectionsCollection
+            .find(Filters.eq("type", type.name()))
+            .sort(Sorts.descending("timestamp", "_id"))) {
+      readDetection(doc).ifPresent(detections::add);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getRecentDetections(int limit) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || detectionsCollection == null
+        || limit <= 0) {
+      return detections;
+    }
+
+    for (Document doc :
+        detectionsCollection.find().sort(Sorts.descending("timestamp", "_id")).limit(limit)) {
+      readDetection(doc).ifPresent(detections::add);
+    }
+
+    return detections;
+  }
+
+  private Optional<Detection> readDetection(Document doc) {
+    if (doc == null) {
+      return Optional.empty();
+    }
+    Number tsNumber = doc.get("timestamp", Number.class);
+    long timestamp = tsNumber != null ? tsNumber.longValue() : 0L;
+    String uuidStr = doc.getString("uuid");
+    UUID uuid = null;
+    if (uuidStr != null && !uuidStr.isBlank()) {
+      try {
+        uuid = UUID.fromString(uuidStr);
+      } catch (IllegalArgumentException e) {
+        AntiVPN.getInstance()
+            .getExecutor()
+            .logException("Invalid UUID stored in detections collection: " + uuidStr, e);
+      }
+    }
+    String username = doc.getString("username");
+    String reason = doc.getString("reason");
+    Optional<DetectionType> typeOpt = DetectionType.fromString(doc.getString("type"));
+    if (typeOpt.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new Detection(timestamp, uuid, username, reason, typeOpt.get()));
+  }
+
+  @Override
   public void clearResponses() {
     cacheDocument.deleteMany(Filters.exists("ip"));
   }
@@ -316,6 +446,8 @@ public class MongoVPN implements VPNDatabase {
 
     cacheDocument = antivpnDatabase.getCollection("cache");
 
+    detectionsCollection = antivpnDatabase.getCollection("detections");
+
     for (Version<MongoVPN> mongoDbVersion : Version.mongoDbVersions) {
       if (mongoDbVersion.needsUpdate(this)) {
         mongoDbVersion.update(this);
@@ -327,6 +459,9 @@ public class MongoVPN implements VPNDatabase {
   public void shutdown() {
     settingsDocument = null;
     cacheDocument = null;
-    client.close();
+    detectionsCollection = null;
+    if (client != null) {
+      client.close();
+    }
   }
 }

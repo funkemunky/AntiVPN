@@ -17,6 +17,8 @@
 package dev.brighten.antivpn.database.local;
 
 import dev.brighten.antivpn.AntiVPN;
+import dev.brighten.antivpn.api.Detection;
+import dev.brighten.antivpn.api.DetectionType;
 import dev.brighten.antivpn.database.VPNDatabase;
 import dev.brighten.antivpn.database.sql.utils.ExecutableStatement;
 import dev.brighten.antivpn.database.sql.utils.MySQL;
@@ -371,6 +373,159 @@ public class H2VPN implements VPNDatabase {
   }
 
   @Override
+  public void saveDetection(Detection detection) {
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || MySQL.isClosed()
+        || detection == null
+        || detection.type() == null) {
+      return;
+    }
+
+    String uuidStr = detection.uuid() != null ? detection.uuid().toString() : null;
+    String username =
+        (detection.username() != null && !detection.username().isBlank())
+            ? detection.username()
+            : "Unknown";
+
+    try (var statement =
+        Query.prepare(
+                "INSERT INTO `detections` (`timestamp`, `uuid`, `username`, `reason`, `type`) "
+                    + "VALUES (?, ?, ?, ?, ?)")
+            .append(new Timestamp(detection.timestamp()))
+            .append(uuidStr)
+            .append(username)
+            .append(detection.reason())
+            .append(detection.type().name())) {
+      statement.execute();
+    } catch (SQLException e) {
+      AntiVPN.getInstance()
+          .getExecutor()
+          .logException("Could not save detection for " + username + " due to SQL error.", e);
+    }
+  }
+
+  @Override
+  public List<Detection> getDetections(UUID uuid) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || MySQL.isClosed()
+        || uuid == null) {
+      return detections;
+    }
+
+    try (var statement =
+        Query.prepare(
+                "SELECT `timestamp`, `uuid`, `username`, `reason`, `type` FROM `detections` "
+                    + "WHERE `uuid` = ? ORDER BY `timestamp` DESC, `id` DESC")
+            .append(uuid.toString())) {
+      statement.execute(set -> readDetection(set).ifPresent(detections::add));
+    } catch (SQLException e) {
+      AntiVPN.getInstance()
+          .getExecutor()
+          .logException("Could not get detections for uuid '" + uuid + "' due to SQL error.", e);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getDetections(String username) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || MySQL.isClosed()
+        || username == null
+        || username.isBlank()) {
+      return detections;
+    }
+
+    try (var statement =
+        Query.prepare(
+                "SELECT `timestamp`, `uuid`, `username`, `reason`, `type` FROM `detections` "
+                    + "WHERE LOWER(`username`) = LOWER(?) ORDER BY `timestamp` DESC, `id` DESC")
+            .append(username)) {
+      statement.execute(set -> readDetection(set).ifPresent(detections::add));
+    } catch (SQLException e) {
+      AntiVPN.getInstance()
+          .getExecutor()
+          .logException(
+              "Could not get detections for username '" + username + "' due to SQL error.", e);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getDetections(DetectionType type) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || MySQL.isClosed()
+        || type == null) {
+      return detections;
+    }
+
+    try (var statement =
+        Query.prepare(
+                "SELECT `timestamp`, `uuid`, `username`, `reason`, `type` FROM `detections` "
+                    + "WHERE `type` = ? ORDER BY `timestamp` DESC, `id` DESC")
+            .append(type.name())) {
+      statement.execute(set -> readDetection(set).ifPresent(detections::add));
+    } catch (SQLException e) {
+      AntiVPN.getInstance()
+          .getExecutor()
+          .logException("Could not get detections for type '" + type + "' due to SQL error.", e);
+    }
+
+    return detections;
+  }
+
+  @Override
+  public List<Detection> getRecentDetections(int limit) {
+    List<Detection> detections = new ArrayList<>();
+    if (!AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()
+        || MySQL.isClosed()
+        || limit <= 0) {
+      return detections;
+    }
+
+    try (var statement =
+        Query.prepare(
+                "SELECT `timestamp`, `uuid`, `username`, `reason`, `type` FROM `detections` "
+                    + "ORDER BY `timestamp` DESC, `id` DESC LIMIT ?")
+            .append(limit)) {
+      statement.execute(set -> readDetection(set).ifPresent(detections::add));
+    } catch (SQLException e) {
+      AntiVPN.getInstance()
+          .getExecutor()
+          .logException("Could not get recent detections due to SQL error.", e);
+    }
+
+    return detections;
+  }
+
+  private Optional<Detection> readDetection(ResultSet set) throws SQLException {
+    Timestamp ts = set.getTimestamp("timestamp");
+    String uuidStr = set.getString("uuid");
+    UUID uuid = null;
+    if (uuidStr != null && !uuidStr.isBlank()) {
+      try {
+        uuid = UUID.fromString(uuidStr);
+      } catch (IllegalArgumentException e) {
+        AntiVPN.getInstance()
+            .getExecutor()
+            .logException("Invalid UUID stored in detections table: " + uuidStr, e);
+      }
+    }
+    String username = set.getString("username");
+    String reason = set.getString("reason");
+    Optional<DetectionType> typeOpt = DetectionType.fromString(set.getString("type"));
+    if (typeOpt.isEmpty()) {
+      return Optional.empty();
+    }
+    long timestamp = ts != null ? ts.getTime() : 0L;
+    return Optional.of(new Detection(timestamp, uuid, username, reason, typeOpt.get()));
+  }
+
+  @Override
   public void clearResponses() {
     if (MySQL.isClosed()) return;
 
@@ -389,7 +544,7 @@ public class H2VPN implements VPNDatabase {
     AntiVPN.getInstance().getExecutor().log("Initializing H2...");
     MySQL.initH2();
     try {
-      for (Version<H2VPN> version : Version.h2Versions) {
+      for (Version<VPNDatabase> version : Version.h2Versions) {
         if (version.needsUpdate(this)) {
           version.update(this);
         }

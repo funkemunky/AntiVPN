@@ -17,6 +17,7 @@
 package dev.brighten.antivpn.database.sql;
 
 import dev.brighten.antivpn.AntiVPN;
+import dev.brighten.antivpn.database.VPNDatabase;
 import dev.brighten.antivpn.database.local.H2VPN;
 import dev.brighten.antivpn.database.sql.utils.MySQL;
 import dev.brighten.antivpn.database.version.Version;
@@ -62,7 +63,7 @@ public class MySqlVPN extends H2VPN {
 
     // Running check for old table types to update
     try {
-      for (Version<MySqlVPN> version : Version.mysqlVersions) {
+      for (Version<VPNDatabase> version : Version.mysqlVersions) {
         if (version.needsUpdate(this)) {
           version.update(this);
         }

@@ -5,6 +5,8 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 import dev.brighten.antivpn.AntiVPN;
+import dev.brighten.antivpn.api.Detection;
+import dev.brighten.antivpn.api.DetectionType;
 import dev.brighten.antivpn.api.VPNConfig;
 import dev.brighten.antivpn.api.VPNExecutor;
 import dev.brighten.antivpn.database.sql.utils.MySQL;
@@ -18,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.logging.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,7 +73,9 @@ abstract class DatabaseIntegrationTestSupport {
     MySQL.shutdown();
     if (vpnExecutor != null) {
       vpnExecutor.getThreadExecutor().shutdownNow();
-      vpnExecutor.getThreadExecutor().awaitTermination(5, TimeUnit.SECONDS);
+      assertTrue(
+          vpnExecutor.getThreadExecutor().awaitTermination(5, TimeUnit.SECONDS),
+          "Expected executor to terminate cleanly");
     }
 
     setAntiVpnInstance(null);
@@ -146,6 +151,47 @@ abstract class DatabaseIntegrationTestSupport {
     awaitCondition(
         () -> database.getStoredResponse(response.getIp()).isEmpty(),
         "Expected cached responses to be cleared");
+
+    UUID detectedUuid = UUID.randomUUID();
+    long firstTs = System.currentTimeMillis() - 5_000L;
+    long secondTs = firstTs + 2_000L;
+    long thirdTs = firstTs + 4_000L;
+
+    Detection proxyDetection =
+        new Detection(firstTs, detectedUuid, "ProxyUser", "Hosting", DetectionType.PROXY);
+    Detection countryDetection =
+        new Detection(
+            secondTs, detectedUuid, "ProxyUser", "Russia (RU)", DetectionType.COUNTRY);
+    Detection offlineDetection =
+        new Detection(thirdTs, null, "OfflineUser", "VPN", DetectionType.PROXY);
+
+    database.saveDetection(proxyDetection);
+    database.saveDetection(countryDetection);
+    database.saveDetection(offlineDetection);
+
+    List<Detection> byUuid = database.getDetections(detectedUuid);
+    assertEquals(2, byUuid.size(), "Expected two detections stored for player UUID");
+    assertEquals(countryDetection, byUuid.get(0), "Expected newest detection first");
+    assertEquals(proxyDetection, byUuid.get(1));
+
+    List<Detection> byUsername = database.getDetections("proxyuser");
+    assertEquals(2, byUsername.size(), "Expected case-insensitive username lookup");
+    assertEquals(countryDetection, byUsername.get(0));
+    assertEquals(proxyDetection, byUsername.get(1));
+
+    List<Detection> proxyDetections = database.getDetections(DetectionType.PROXY);
+    assertEquals(2, proxyDetections.size(), "Expected two PROXY detections");
+    assertEquals(offlineDetection, proxyDetections.get(0));
+    assertEquals(proxyDetection, proxyDetections.get(1));
+
+    List<Detection> countryDetections = database.getDetections(DetectionType.COUNTRY);
+    assertEquals(1, countryDetections.size(), "Expected one COUNTRY detection");
+    assertEquals(countryDetection, countryDetections.getFirst());
+
+    List<Detection> recent = database.getRecentDetections(2);
+    assertEquals(2, recent.size(), "Expected limit to cap returned recent detections");
+    assertEquals(offlineDetection, recent.get(0));
+    assertEquals(countryDetection, recent.get(1));
   }
 
   private Optional<VPNResponse> awaitStoredResponse(VPNDatabase database, String ip)
@@ -186,7 +232,10 @@ abstract class DatabaseIntegrationTestSupport {
         fail(e.getMessage(), e);
         return;
       }
-      Thread.sleep(100);
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+      if (Thread.interrupted()) {
+        throw new InterruptedException("Interrupted while waiting for condition");
+      }
     }
     fail(failureMessage);
   }

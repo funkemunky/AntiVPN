@@ -16,6 +16,8 @@
 
 package dev.brighten.antivpn.database;
 
+import dev.brighten.antivpn.api.Detection;
+import dev.brighten.antivpn.api.DetectionType;
 import dev.brighten.antivpn.utils.CIDRUtils;
 import dev.brighten.antivpn.web.objects.VPNResponse;
 import java.util.List;
@@ -51,6 +53,16 @@ public interface VPNDatabase {
   void alertsState(UUID uuid, Consumer<Boolean> result);
 
   void updateAlertsState(UUID uuid, boolean state);
+
+  void saveDetection(Detection detection);
+
+  List<Detection> getDetections(UUID uuid);
+
+  List<Detection> getDetections(String username);
+
+  List<Detection> getDetections(DetectionType type);
+
+  List<Detection> getRecentDetections(int limit);
 
   void clearResponses();
 

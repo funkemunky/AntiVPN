@@ -19,6 +19,7 @@ package dev.brighten.antivpn.api;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import dev.brighten.antivpn.AntiVPN;
+import dev.brighten.antivpn.database.VPNDatabase;
 import dev.brighten.antivpn.utils.CIDRUtils;
 import dev.brighten.antivpn.utils.StringUtil;
 import dev.brighten.antivpn.utils.Tuple;
@@ -72,7 +73,7 @@ public abstract class VPNExecutor {
                     continue;
                   }
 
-                  handleKickingOfPlayer(toCheck.first(), player.get());
+                  handleKickingOfPlayer(toCheck.first(), player.get(), false);
                 }
               }
             },
@@ -82,6 +83,14 @@ public abstract class VPNExecutor {
   }
 
   public void handleKickingOfPlayer(CheckResult result, APIPlayer player) {
+    handleKickingOfPlayer(result, player, true);
+  }
+
+  private void handleKickingOfPlayer(
+      CheckResult result, APIPlayer player, boolean recordDetection) {
+    if (recordDetection) {
+      saveDetection(result, player);
+    }
 
     // Ensuring kick task is always running
     if (kickTask == null || kickTask.isDone() || kickTask.isCancelled()) {
@@ -154,6 +163,37 @@ public abstract class VPNExecutor {
         },
         500,
         TimeUnit.MILLISECONDS);
+  }
+
+  protected void saveDetection(CheckResult result, APIPlayer player) {
+    if (result == null || player == null) {
+      return;
+    }
+
+    VPNDatabase database = AntiVPN.getInstance().getDatabase();
+    if (database == null || !AntiVPN.getInstance().getVpnConfig().isDatabaseEnabled()) {
+      return;
+    }
+
+    Detection.from(player, result)
+        .ifPresent(
+            detection -> {
+              Runnable saveTask =
+                  () -> {
+                    try {
+                      database.saveDetection(detection);
+                    } catch (Exception e) {
+                      logException(
+                          "Failed to save detection for player " + detection.username(), e);
+                    }
+                  };
+
+              if (!threadExecutor.isShutdown()) {
+                threadExecutor.execute(saveTask);
+              } else {
+                saveTask.run();
+              }
+            });
   }
 
   public boolean isWhitelisted(UUID uuid) {
